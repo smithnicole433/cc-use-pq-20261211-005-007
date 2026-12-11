@@ -79,6 +79,16 @@ async function api(store, req, res, url) {
       id: course.id, title: course.title
     })));
   }
+  if (url.pathname === '/api/cobuild/context') {
+    return sendJSON(res, 200, store.cobuildContext());
+  }
+  if (url.pathname === '/api/agreements') {
+    return sendJSON(res, 200, { agreements: store.cobuildContext().agreements });
+  }
+  const agreementMatch = /^\/api\/agreements\/([A-Z0-9][A-Z0-9-]{0,23})$/.exec(url.pathname);
+  if (agreementMatch) {
+    return sendJSON(res, 200, store.agreementDetail(agreementMatch[1]));
+  }
   if (url.pathname === '/api/plans') {
     return sendJSON(res, 200, store.candidates({
       after: url.searchParams.get('after') ?? '',

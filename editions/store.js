@@ -6,6 +6,9 @@ import { degreeAudit, normalizeProgram } from '../curriculum/program.js';
 import { auditCandidate, relevantSignatures } from './audit.js';
 import { compareEditions } from './compare.js';
 import { portfolioPool, portfolioTerm } from '../allocation/portfolio.js';
+import { resourceAudit } from '../allocation/budget.js';
+import { normalizeAgreement, AGREEMENT_CAPACITY } from '../allocation/cobuild.js';
+import { labPools, teacherPools } from '../allocation/pools.js';
 
 const schema = `
   PRAGMA foreign_keys=ON;
@@ -19,13 +22,22 @@ const schema = `
     PRIMARY KEY(id,edition)
   );
   CREATE TABLE IF NOT EXISTS actions (
-    request TEXT PRIMARY KEY, digest TEXT NOT NULL, id TEXT NOT NULL REFERENCES plans(id),
+    request TEXT PRIMARY KEY, digest TEXT NOT NULL, id TEXT NOT NULL,
     stamp TEXT NOT NULL, action TEXT NOT NULL, result TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS plan_actions ON actions(id, stamp);
+  CREATE TABLE IF NOT EXISTS agreements (
+    course TEXT PRIMARY KEY, revision INTEGER NOT NULL, status TEXT NOT NULL, snapshot TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agreement_revisions (
+    course TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL,
+    snapshot TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(course, revision)
+  );
+  CREATE INDEX IF NOT EXISTS agreement_revision_order ON agreement_revisions(course, revision);
 `;
 
-const actionNames = ['create', 'revise', 'sign', 'publish'];
+const actionNames = ['create', 'revise', 'sign', 'publish', 'agreement-save'];
 
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
@@ -73,12 +85,70 @@ export class Store {
   }
 
   publishedTerm(term, type) {
-    return portfolioTerm(this.portfolio(), this.catalog, term, type);
+    return portfolioTerm(this.portfolio(), this.catalog, term, type, this.effectiveAgreements());
   }
 
   publishedPool(term, type, rawId) {
     const id = select(rawId, ['math', 'systems', 'design', 'basic', 'advanced', 'compute'], '资源编号');
-    return lookup(portfolioPool(this.portfolio(), this.catalog, term, type, id), '该资源池');
+    return lookup(portfolioPool(this.portfolio(), this.catalog, term, type, id,
+      this.effectiveAgreements()), '该资源池');
+  }
+
+  agreementHeads() {
+    return new Map(this.db.prepare('SELECT snapshot FROM agreements').all()
+      .map(row => {
+        const agreement = JSON.parse(row.snapshot);
+        return [agreement.course, agreement];
+      }));
+  }
+
+  /** 现行生效约定：每门课最新一个 confirmed 修订；草稿不参与现行核算。 */
+  effectiveAgreements() {
+    const map = new Map();
+    const rows = this.db.prepare(
+      "SELECT snapshot FROM agreement_revisions WHERE status='confirmed' ORDER BY course ASC, revision ASC"
+    ).all();
+    for (const row of rows) {
+      const agreement = JSON.parse(row.snapshot);
+      map.set(agreement.course, agreement);
+    }
+    return map;
+  }
+
+  agreement(course) {
+    const row = this.db.prepare('SELECT snapshot FROM agreements WHERE course=?').get(course);
+    return row ? JSON.parse(row.snapshot) : undefined;
+  }
+
+  agreementHistory(course) {
+    return this.db.prepare(
+      'SELECT revision, status, snapshot, stamp FROM agreement_revisions WHERE course=? ORDER BY revision DESC'
+    ).all(course).map(row => ({
+      revision: row.revision, status: row.status, stamp: row.stamp, agreement: JSON.parse(row.snapshot)
+    }));
+  }
+
+  agreementDetail(course) {
+    identifier(course, '课程编号');
+    this.catalog.byId(course);
+    return { agreement: this.agreement(course) ?? null, revisions: this.agreementHistory(course) };
+  }
+
+  cobuildContext() {
+    return {
+      courses: this.catalog.inDependencyOrder().map(course => ({
+        id: course.id, title: course.title, department: course.department, kind: course.kind,
+        credits: course.credits, seats: course.seats, teachingHours: course.teachingHours,
+        lab: course.lab, labHours: course.labHours, shareable: course.shareable
+      })),
+      teachers: teacherPools,
+      labs: labPools,
+      agreements: [...this.agreementHeads().values()]
+    };
+  }
+
+  cobuildState() {
+    return { heads: this.agreementHeads(), effective: this.effectiveAgreements() };
   }
 
   save(plan) {
@@ -98,7 +168,7 @@ export class Store {
 
   overview(id) {
     const plan = this.plan(id);
-    const audit = auditCandidate(plan, this.portfolio(), this.catalog);
+    const audit = auditCandidate(plan, this.portfolio(), this.catalog, this.cobuildState());
     return {
       ...brief(plan),
       degreePassed: audit.degree.passed,
@@ -113,7 +183,7 @@ export class Store {
 
   curriculum(id) {
     const plan = this.plan(id);
-    const degree = degreeAudit(plan, this.catalog);
+    const degree = degreeAudit(plan, this.catalog, this.agreementHeads());
     return {
       version: plan.version, plan: { title: plan.title, entrants: plan.entrants, offerings: plan.offerings },
       catalog: this.catalog.inDependencyOrder().map(course => ({ id: course.id, title: course.title })),
@@ -123,7 +193,7 @@ export class Store {
 
   allocation(id) {
     const plan = this.plan(id);
-    const audit = auditCandidate(plan, this.portfolio(), this.catalog);
+    const audit = auditCandidate(plan, this.portfolio(), this.catalog, this.cobuildState());
     return { version: plan.version, ...audit.capacity, changes: audit.changes,
       compared: audit.comparableEditions };
   }
@@ -179,6 +249,15 @@ export class Store {
         this.db.exec('COMMIT');
         return { ...JSON.parse(previous.result), replayed: true };
       }
+      if (input.action === 'agreement-save') {
+        const stamp = this.clock().toISOString();
+        const saved = this.saveAgreementCommand(input, stamp);
+        const result = { kind: 'agreement', agreement: saved.agreement, revision: saved.revision, stamp };
+        this.db.prepare('INSERT INTO actions(request,digest,id,stamp,action,result) VALUES(?,?,?,?,?,?)')
+          .run(request, fingerprint, id, stamp, input.action, JSON.stringify(result));
+        this.db.exec('COMMIT');
+        return { ...result, replayed: false };
+      }
       const plan = this.raw(id);
       if (input.action === 'create') {
         conflict(!plan && input.version === 0, 'DUPLICATE_PLAN', '同名方案已经存在或初始版次有误');
@@ -206,12 +285,46 @@ export class Store {
     }
   }
 
+  saveAgreementCommand(input, stamp) {
+    fields(input.data, ['course', 'status', 'teacherShares', 'labShares'], '共建分摊约定');
+    const courseId = identifier(input.data.course, '课程编号');
+    const course = this.catalog.byId(courseId);
+    const agreement = normalizeAgreement(input.data, course);
+    const currentRow = this.db.prepare('SELECT revision FROM agreements WHERE course=?').get(courseId);
+    const currentRevision = currentRow?.revision ?? 0;
+    conflict(input.version === currentRevision, 'STALE_AGREEMENT',
+      '分摊约定已被更新，请重新读取最新约定后再提交', { version: currentRevision });
+    const revision = currentRevision + 1;
+    const record = { ...agreement, revision, stamp };
+
+    if (agreement.status === 'confirmed') {
+      // 更新生效约定前，用提案覆盖该课约定后核算现行已发布供给；
+      // 任何资源池都不得因新分摊跌入未经审批的负余量。
+      const effective = this.effectiveAgreements();
+      effective.set(courseId, record);
+      const audit = resourceAudit(this.portfolio(), this.catalog, effective);
+      conflict(audit.passed, AGREEMENT_CAPACITY,
+        '新分摊会使现行资源池出现负余量，请调整各班课时分摊后再确认',
+        { overbooked: audit.overbooked });
+    }
+
+    this.db.prepare(`
+      INSERT INTO agreement_revisions(course,revision,status,snapshot,stamp) VALUES(?,?,?,?,?)
+    `).run(courseId, revision, agreement.status, JSON.stringify(record), stamp);
+    this.db.prepare(`
+      INSERT INTO agreements(course,revision,status,snapshot) VALUES(?,?,?,?)
+      ON CONFLICT(course) DO UPDATE SET revision=excluded.revision,
+        status=excluded.status, snapshot=excluded.snapshot
+    `).run(courseId, revision, agreement.status, JSON.stringify(record));
+    return { revision, agreement: record };
+  }
+
   apply(plan, input, stamp) {
     if (input.action === 'create' || input.action === 'revise') {
       return { current: { ...normalizeProgram(input.data, this.catalog), id: input.id,
         version: (plan?.version ?? 0) + 1, edition: plan?.edition ?? 0, signatures: {} } };
     }
-    const audit = auditCandidate(plan, this.portfolio(), this.catalog);
+    const audit = auditCandidate(plan, this.portfolio(), this.catalog, this.cobuildState());
     if (input.action === 'sign') {
       fields(input.data, ['key', 'note', 'fingerprint'], '签署');
       const key = select(input.data.key, ['degree', 'capacity'], '论证岗位');
@@ -235,7 +348,8 @@ export class Store {
 
   review(id) {
     const plan = this.plan(id);
-    const { fingerprint, degree, capacity } = auditCandidate(plan, this.portfolio(), this.catalog);
+    const { fingerprint, degree, capacity } = auditCandidate(plan, this.portfolio(), this.catalog,
+      this.cobuildState());
     return {
       version: plan.version, fingerprint,
       degree: { passed: degree.passed, evidence: degree.evidence },

@@ -36,6 +36,18 @@ label { display: block; font-size: .9rem; }
 label > input, label > select { display: block; width: 100%; }
 .term-row { display: grid; grid-template-columns: minmax(0,2fr) minmax(56px,1fr) auto; gap: 8px; align-items: end; margin-block: 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 6px 0 12px; }
+.share-grid label { min-width: 0; }
+.share-grid input { max-width: 100%; }
+.cobuild-meta { display: grid; gap: 6px; margin-block: 10px; }
+.cobuild-totals { margin: 0; }
+.cobuild-state { margin: 0; }
+.cobuild-history { margin-block: 8px; }
+.cobuild-history .records li { font-size: .86rem; }
+.share-sum { font-size: .88rem; margin-block: 4px 10px; }
+.share-sum.ok { color: #2f6b3f; }
+.share-sum.bad { color: #8a3125; font-weight: 600; }
+.cobuild-actions { margin-block: 6px 4px; }
 section.details { padding-top: 8px; }
 output { display: block; font-size: .88rem; min-height: 1.4em; }
 @media (max-width: 720px) {

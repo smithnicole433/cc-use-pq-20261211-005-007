@@ -33,11 +33,12 @@ function requirementIssues(course, term, placement) {
   return issues;
 }
 
-export function degreeAudit(program, catalog) {
+export function degreeAudit(program, catalog, agreements = new Map()) {
   const placement = new Map(program.offerings.map(row => [row.course, row.term]));
   const semester = terms.map(term => ({ term, credits: 0, courses: [] }));
   const evidence = [];
   const foundationDepartments = new Set();
+  const cobuild = [];
   let foundationCredits = 0;
   let practiceCredits = 0;
 
@@ -45,12 +46,46 @@ export function degreeAudit(program, catalog) {
     if (!placement.has(course.id)) continue;
     const term = placement.get(course.id);
     const row = { ...course, term };
+    // 共建课仍是目录中的单门课：学分在此只累加一次，不按合作部门或分段重复。
     semester[term - 1].credits += course.credits;
     semester[term - 1].courses.push(row);
     evidence.push(...requirementIssues(course, term, placement));
+    const agreement = agreements.get(course.id);
+    if (agreement) {
+      const teacherDepartments = agreement.teacherShares
+        .filter(share => share.hours > 0).map(share => share.department);
+      const labPools = agreement.labShares
+        .filter(share => share.hours > 0).map(share => share.lab);
+      const breadth = course.kind === 'basis' && agreement.status === 'confirmed'
+        && new Set(teacherDepartments).size >= 2;
+      cobuild.push({
+        course: course.id, title: course.title, kind: course.kind, term,
+        revision: agreement.revision, status: agreement.status,
+        departments: teacherDepartments, labs: labPools, breadth
+      });
+      if (agreement.status !== 'confirmed') {
+        // 分摊未确认的共建课不得放行审阅。
+        evidence.push({
+          code: 'COBUILD_UNCONFIRMED', course: course.id, term,
+          revision: agreement.revision, status: agreement.status
+        });
+      }
+    }
     if (course.kind === 'basis') {
       foundationCredits += course.credits;
-      foundationDepartments.add(course.department);
+      if (agreement && agreement.status === 'confirmed') {
+        const partners = agreement.teacherShares.filter(share => share.hours > 0);
+        if (partners.length >= 2) {
+          // 已确认且至少两个教学部承担正课时数：该课同时计入这些部门的基础覆盖广度。
+          for (const share of partners) foundationDepartments.add(share.department);
+        } else if (partners.length === 1) {
+          foundationDepartments.add(partners[0].department);
+        } else {
+          foundationDepartments.add(course.department);
+        }
+      } else {
+        foundationDepartments.add(course.department);
+      }
     }
     if (course.kind === 'practice') practiceCredits += course.credits;
   }
@@ -71,6 +106,7 @@ export function degreeAudit(program, catalog) {
     foundationCredits,
     practiceCredits,
     foundations: [...foundationDepartments].map(key => departmentNames[key]),
+    cobuild,
     evidence,
     passed: evidence.length === 0
   };

@@ -1,29 +1,19 @@
-import { terms, departmentNames } from '../curriculum/catalog.js';
-
-const teachers = [
-  ['math', 44, 20],
-  ['systems', 50, 22],
-  ['design', 43, 13]
-];
-
-const laboratories = [
-  ['basic', 31, 14, '基础实验室'],
-  ['advanced', 30, 10, '综合实验室'],
-  ['compute', 35, 12, '计算实验室']
-];
+import { terms } from '../curriculum/catalog.js';
+import { groupAttributions } from './cobuild.js';
+import { labPools, teacherPools } from './pools.js';
 
 export function capacityCalendar() {
   return terms.flatMap(term => [
-    ...teachers.map(([id, limit, protectedHours]) => ({
-      type: 'teacher', id, title: departmentNames[id], limit, protectedHours, term
+    ...teacherPools.map(({ id, limit, protectedHours, title }) => ({
+      type: 'teacher', id, title, limit, protectedHours, term
     })),
-    ...laboratories.map(([id, limit, protectedHours, title]) => ({
+    ...labPools.map(({ id, limit, protectedHours, title }) => ({
       type: 'lab', id, title, limit, protectedHours, term
     }))
   ]);
 }
 
-function groupedOfferings(programs, catalog) {
+function groupedOfferings(programs, catalog, agreements = new Map()) {
   const groups = new Map();
   for (const program of programs) {
     for (const { course: id, term } of program.offerings) {
@@ -39,7 +29,7 @@ function groupedOfferings(programs, catalog) {
     entries.sort((left, right) => left.program.localeCompare(right.program, 'en'));
     const entrants = entries.reduce((total, member) => total + member.entrants, 0);
     const sections = Math.ceil(entrants / course.seats);
-    return {
+    const group = {
       course: course.id,
       title: course.title,
       term,
@@ -49,9 +39,13 @@ function groupedOfferings(programs, catalog) {
       sections,
       seats: sections * course.seats,
       teachingHours: sections * course.teachingHours,
-      labHours: sections * course.labHours,
+      labHours: sections * (course.labHours ?? 0),
       entries
     };
+    const attributions = groupAttributions(course, sections, agreements.get(course.id));
+    group.teacherAttributions = attributions.teacher;
+    group.labAttributions = attributions.lab;
+    return group;
   }).sort((left, right) => left.term - right.term || left.course.localeCompare(right.course, 'en')
      || left.entries[0].program.localeCompare(right.entries[0].program, 'en'));
 }
@@ -69,14 +63,18 @@ function recordUsage(rows, group, type, id, hours) {
   });
 }
 
-export function resourceAudit(programs, catalog) {
+export function resourceAudit(programs, catalog, agreements = new Map()) {
   const rooms = new Map(capacityCalendar().map(entry => [
     budgetKey(entry.type, entry.id, entry.term), { ...entry, hours: 0, uses: [] }
   ]));
-  const offerings = groupedOfferings(programs, catalog);
+  const offerings = groupedOfferings(programs, catalog, agreements);
   for (const group of offerings) {
-    recordUsage(rooms, group, 'teacher', group.department, group.teachingHours);
-    if (group.lab) recordUsage(rooms, group, 'lab', group.lab, group.labHours);
+    for (const attribution of group.teacherAttributions) {
+      recordUsage(rooms, group, 'teacher', attribution.id, attribution.hours);
+    }
+    for (const attribution of group.labAttributions) {
+      recordUsage(rooms, group, 'lab', attribution.id, attribution.hours);
+    }
   }
   const budgets = [...rooms.values()].map(row => ({
     ...row,

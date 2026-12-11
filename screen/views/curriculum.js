@@ -53,7 +53,18 @@ function issueText(issue, names) {
     case 'FOUNDATION_DEPTH': return '基础覆盖需至少 10 学分且涉及两个教学部门';
     case 'PRACTICE_DEPTH': return '实践覆盖不足 5 学分';
     case 'TERM_CREDITS': return '学期 ' + issue.term + ' 有 ' + issue.credits + ' 学分，限额 ' + issue.max;
+    case 'COBUILD_UNCONFIRMED': return names.get(issue.course) + ' 的共建分摊约定尚未确认（修订 '
+      + issue.revision + '），不得放行审阅';
   }
+}
+
+function cobuildLine(item, names) {
+  const deptNames = item.departments.map(id => ({ math: '数理教学部', systems: '工程教学部', design: '交叉实践中心' }[id] ?? id));
+  const labNames = item.labs.map(id => ({ basic: '基础实验室', advanced: '综合实验室', compute: '计算实验室' }[id] ?? id));
+  return names.get(item.course) + ' · 共建修订 ' + item.revision + '（'
+    + (item.status === 'confirmed' ? '已确认' : '草稿') + '）· 教师分摊 ' + deptNames.join('、')
+    + (labNames.length ? ' · 实验分摊 ' + labNames.join('、') : '')
+    + (item.breadth ? ' · 同时计入 ' + deptNames.join('、') + ' 基础覆盖广度' : '');
 }
 
 export async function render(context) {
@@ -65,6 +76,10 @@ export async function render(context) {
     const issues = listing(data.evidence.map(issue => issueText(issue, names)));
     issues.classList.add('problem');
     pane.append(issues);
+  }
+  if (data.cobuild?.length) {
+    pane.append(el('h3', '共建分摊'));
+    pane.append(listing(data.cobuild.map(item => cobuildLine(item, names))));
   }
   for (const term of data.semester.filter(item => item.courses.length)) {
     pane.append(el('h3', '第 ' + term.term + ' 学期 · ' + term.credits + ' 学分'),

@@ -148,6 +148,21 @@ document.querySelector('[data-new]').addEventListener('click', async () => {
     if (turn === requestId) state(error.message, true);
   }
 });
+document.querySelector('[data-cobuild]').addEventListener('click', async () => {
+  const turn = ++requestId;
+  current = undefined;
+  markSelection();
+  selection.replaceChildren();
+  state('正在读取共建分摊');
+  try {
+    const panel = await import('./views/cobuild.js');
+    if (turn !== requestId) return;
+    const content = await panel.render({ get, active: () => turn === requestId });
+    if (turn === requestId) view.replaceChildren(content);
+  } catch (error) {
+    if (turn === requestId) state(error.message, true);
+  }
+});
 document.querySelector('[data-supply]').addEventListener('click', async () => {
   const turn = ++requestId;
   current = undefined;
